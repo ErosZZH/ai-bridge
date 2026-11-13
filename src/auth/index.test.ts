@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import {
@@ -8,6 +11,7 @@ import {
   getCopilotToken,
   getGitHubToken,
   reauthCopilotToken,
+  readGitHubTokens,
 } from "./index.js";
 
 const FAR_FUTURE = Math.floor(Date.now() / 1000) + 3600;
@@ -57,6 +61,76 @@ test("getCopilotToken refreshes once expired", async () => {
   const b = await getCopilotToken();
   assert.notEqual(a.token, b.token);
   assert.equal(calls, 2, "stale token forces re-exchange");
+});
+
+test("refresh after days idle uses updated disk credentials and shares the exchange", async (t) => {
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  let disk: GitHubToken[] = [{ token: "oauth-old", user: "rick" }];
+  const used: string[] = [];
+  __setAuthDeps({
+    readTokens: () => disk,
+    fetch: async (_url, init) => {
+      used.push((init?.headers as Record<string, string>).Authorization);
+      return jsonResponse({
+        token: `copilot-${used.length}`,
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+      });
+    },
+  });
+  await getCopilotToken();
+  disk = [{ token: "oauth-new", user: "rick" }];
+  t.mock.timers.setTime(start + 7 * 24 * 3600 * 1000);
+
+  const results = await Promise.all([getCopilotToken(), getCopilotToken(), getCopilotToken()]);
+  assert.deepEqual(used, ["Bearer oauth-old", "Bearer oauth-new"]);
+  assert.ok(results.every((result) => result.token === "copilot-2"));
+});
+
+test("rejected credentials give a login hint and recover after an external login", async () => {
+  let disk: GitHubToken[] = [{ token: "oauth-rejected", user: "rick" }];
+  __setAuthDeps({
+    readTokens: () => disk,
+    fetch: async (_url, init) => {
+      const auth = (init?.headers as Record<string, string>).Authorization;
+      return auth === "Bearer oauth-new"
+        ? jsonResponse({ token: "copilot-new", expires_at: FAR_FUTURE })
+        : jsonResponse({ message: "Bad credentials" }, 401);
+    },
+  });
+  await assert.rejects(getCopilotToken(), (err: CopilotAuthError) => {
+    assert.equal(err.status, 401);
+    assert.match(err.message, /ai-bridge login/);
+    assert.match(err.message, /no restart/i);
+    return true;
+  });
+  disk = [{ token: "oauth-new", user: "rick" }];
+  assert.equal((await getCopilotToken()).token, "copilot-new");
+});
+
+test("reads and deduplicates credentials across all files and directories", () => {
+  const root = mkdtempSync(join(tmpdir(), "ai-bridge-sources-"));
+  const dirs = [join(root, "local"), join(root, "roaming")];
+  try {
+    for (const dir of dirs) mkdirSync(dir);
+    const write = (dir: string, file: string, token: string) =>
+      writeFileSync(join(dir, file), JSON.stringify({
+        "github.com": { oauth_token: token, user: "rick" },
+      }));
+    write(dirs[0], "apps.json", "oauth-stale");
+    write(dirs[0], "hosts.json", "oauth-hosts");
+    write(dirs[1], "apps.json", "oauth-stale");
+    write(dirs[1], "hosts.json", "oauth-roaming");
+    assert.deepEqual(readGitHubTokens(dirs).map((token) => token.token), [
+      "oauth-stale", "oauth-hosts", "oauth-roaming",
+    ]);
+    writeFileSync(join(dirs[0], "apps.json"), "not json");
+    assert.deepEqual(readGitHubTokens(dirs).map((token) => token.token), [
+      "oauth-hosts", "oauth-stale", "oauth-roaming",
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("defaults endpoint when none returned", async () => {

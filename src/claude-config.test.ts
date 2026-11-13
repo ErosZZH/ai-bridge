@@ -14,7 +14,7 @@ import {
 } from "./claude-config.js";
 
 test("default model matches a current Copilot catalog id", () => {
-  assert.equal(DEFAULT_MODEL, "gpt-5.5");
+  assert.equal(DEFAULT_MODEL, "gpt-6.1-sol");
 });
 
 test("withClaudeCode1mSuffix tags only in-band windows", () => {

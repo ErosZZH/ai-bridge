@@ -43,7 +43,7 @@ export const USER_AGENT = "GitHubCopilotChat/0.23.0";
 const REFRESH_SKEW_SECONDS = 120;
 
 const SIGN_IN_HINT =
-  "GitHub Copilot sign-in required: sign in via VS Code Copilot or `gh copilot`, then restart ai-bridge";
+  "GitHub Copilot sign-in required: run `ai-bridge login` or sign in via VS Code Copilot, then retry (no restart required)";
 
 export class CopilotAuthError extends Error {
   constructor(
@@ -91,20 +91,26 @@ function extractTokens(parsed: unknown): GitHubToken[] {
 
 // All on-disk candidates. apps.json often holds both a GitHub-App (ghu_) and
 // an OAuth-app (gho_) token; only one exchanges, so callers try each.
-export function readGitHubTokens(): GitHubToken[] {
-  for (const dir of findCopilotConfigDirs()) {
+export function readGitHubTokens(dirs = findCopilotConfigDirs()): GitHubToken[] {
+  const tokens: GitHubToken[] = [];
+  const seen = new Set<string>();
+  for (const dir of dirs) {
     for (const file of APPS_FILES) {
       const path = join(dir, file);
       if (!existsSync(path)) continue;
       try {
         const found = extractTokens(JSON.parse(readFileSync(path, "utf8")));
-        if (found.length > 0) return found;
+        for (const token of found) {
+          if (seen.has(token.token)) continue;
+          seen.add(token.token);
+          tokens.push(token);
+        }
       } catch {
         // malformed file — try the next candidate
       }
     }
   }
-  return [];
+  return tokens;
 }
 
 export function readGitHubToken(): GitHubToken | null {
@@ -213,16 +219,27 @@ async function exchangeAny(tokens: GitHubToken[]): Promise<CopilotToken> {
 }
 
 async function exchangeWithDiskRefresh(): Promise<CopilotToken> {
-  const tokens = ensureTokens();
-  if (tokens.length === 0) throw new CopilotAuthError(SIGN_IN_HINT);
+  // Exchanges are infrequent; always pick up credential rotation during idle
+  // periods rather than first sending the startup snapshot back to GitHub.
+  cached = readTokens();
+  if (cached.length === 0) throw new CopilotAuthError(SIGN_IN_HINT);
 
   try {
-    return await exchangeAny(tokens);
+    return await exchangeAny(cached);
   } catch (err) {
     if (!(err instanceof CopilotAuthError) || err.status !== 401) throw err;
+    // A login may have completed while the exchange was in flight.
     cached = readTokens();
-    if (cached.length === 0) throw new CopilotAuthError(SIGN_IN_HINT);
-    return exchangeAny(cached);
+    if (cached.length === 0) throw new CopilotAuthError(SIGN_IN_HINT, 401);
+    try {
+      return await exchangeAny(cached);
+    } catch (retryErr) {
+      if (!(retryErr instanceof CopilotAuthError) || retryErr.status !== 401) throw retryErr;
+      throw new CopilotAuthError(
+        `GitHub rejected the stored credentials (expired or revoked). ${SIGN_IN_HINT}`,
+        401,
+      );
+    }
   }
 }
 

@@ -424,16 +424,26 @@ function registerCall(
 }
 
 function resolveCall(state: RState, ev: ResponsesStreamEvent): PendingCall {
+  const aliases = aliasesFor(ev);
   let matched: PendingCall | undefined;
-  for (const alias of aliasesFor(ev)) {
+  for (const alias of aliases) {
     const call = state.callsByAlias.get(alias);
-    if (!call) throw new Error(`upstream referenced unknown function call '${alias}'`);
+    if (!call) continue;
     if (matched && matched !== call) {
       throw new Error("upstream function-call identifiers refer to different calls");
     }
     matched = call;
   }
-  if (matched) return matched;
+  if (matched) {
+    // Copilot can introduce a new item_id on argument/done events while keeping
+    // output_index or call_id stable. Learn that alias only after all known IDs
+    // agree, so later events can use it alone without mixing parallel calls.
+    for (const alias of aliases) state.callsByAlias.set(alias, matched);
+    return matched;
+  }
+  if (aliases.length) {
+    throw new Error(`upstream referenced unknown function call '${aliases[0]}'`);
+  }
 
   let pending: PendingCall | undefined;
   let pendingCount = 0;

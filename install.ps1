@@ -823,5 +823,5 @@ Manage the service:
   logs:    %USERPROFILE%\.ai-bridge\logs
   remove:  .\uninstall.ps1
 
-(`ai-bridge` resolves in a new terminal -- the installer just added it to PATH.)
+Open a new terminal to use the ai-bridge command; the installer added it to PATH.
 "@

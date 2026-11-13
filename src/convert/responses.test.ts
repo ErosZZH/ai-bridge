@@ -491,6 +491,44 @@ test("interleaved function calls keep arguments correlated and blocks contiguous
   }
 });
 
+test("function-call events learn additional item aliases from a known output index", async () => {
+  const events = [
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { type: "function_call", id: "item_initial", call_id: "call_1", name: "get_weather" },
+    },
+    { type: "response.function_call_arguments.delta", output_index: 0, item_id: "item_arguments", delta: '{"city":' },
+    { type: "response.function_call_arguments.delta", item_id: "item_arguments", delta: '"Paris"}' },
+    { type: "response.function_call_arguments.done", output_index: 0, item_id: "item_final" },
+    { type: "response.output_item.done", item: { type: "function_call", id: "item_final", call_id: "call_1" } },
+  ];
+  const out = await collect(streamResponsesResponse(feed(events), "gpt-5.5", 0, weatherTool));
+  assert.equal(out.find((event) => event.type === "content_block_start").content_block.id, "call_1");
+  assert.equal(out.filter((event) => event.type === "content_block_delta")
+    .map((event) => event.delta.partial_json).join(""), '{"city":"Paris"}');
+  assert.equal(out.find((event) => event.type === "message_delta").delta.stop_reason, "tool_use");
+});
+
+test("unknown function-call IDs do not fall back to the only pending call", async () => {
+  const events = [
+    { type: "response.output_item.added", output_index: 0, item: { type: "function_call", call_id: "call_1", name: "get_weather" } },
+    { type: "response.function_call_arguments.delta", item_id: "unknown", delta: "{}" },
+  ];
+  await assert.rejects(() => collect(streamResponsesResponse(feed(events), "gpt-5.5", 0, weatherTool)),
+    /unknown function call 'item:unknown'/);
+});
+
+test("conflicting known aliases are rejected even alongside an unknown alias", async () => {
+  const events = [
+    { type: "response.output_item.added", output_index: 0, item: { type: "function_call", call_id: "call_1", name: "first" } },
+    { type: "response.output_item.added", output_index: 1, item: { type: "function_call", call_id: "call_2", name: "second" } },
+    { type: "response.function_call_arguments.delta", output_index: 0, item_id: "new", call_id: "call_2", delta: "{}" },
+  ];
+  await assert.rejects(() => collect(streamResponsesResponse(feed(events), "gpt-5.5", 0, toolContext("first", "second"))),
+    /identifiers refer to different calls/);
+});
+
 test("ambiguous uncorrelated arguments fail instead of choosing a call", async () => {
   const context = toolContext("first", "second");
   const events = [
