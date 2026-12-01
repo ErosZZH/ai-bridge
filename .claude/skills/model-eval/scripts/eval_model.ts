@@ -42,9 +42,11 @@ import { teardownBrowser } from "../../../../src/search/ddg.js";
 import { runAndStreamWebSearch } from "../../../../src/search/websearch.js";
 import { countInputTokens } from "../../../../src/server/tokens.js";
 
-// 1x1 valid red PNG (base64) for multimodal & tool_result image tests
+// 64x64 valid solid red PNG (base64, 168 bytes) for multimodal & tool_result image tests.
+// Smaller images (e.g. 1x1 or 32x32) get washed out to pink/white by some vision encoders'
+// patch-resizing/padding interpolation.
 const TINY_PNG_BASE64 =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+  "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAb0lEQVR4nO3PAQkAAAyEwO9feoshgnABdLep8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3IPanc8OLDQitxAAAAAElFTkSuQmCC";
 
 // Minimal valid 1-page PDF containing the text "Hello PDF" (base64)
 const TINY_PDF_BASE64 = Buffer.from(

@@ -230,6 +230,17 @@ function mapResponsesToolChoice(choice?: AnthropicToolChoice): ResponsesToolChoi
   }
 }
 
+// Reasoning models served on /responses (gpt-5+, o-series) reject sampling
+// scalars (`temperature` != 1, `top_p`) with HTTP 400
+// `Unsupported parameter: '...' is not supported with this model.`
+// Keep `temperature: 1` (the neutral default OpenAI accepts) and drop
+// unsupported sampling values so callers passing them don't hard-fail.
+export function isResponsesReasoningModel(model: string): boolean {
+  const gpt = /^gpt-(\d+)(?:\.|-|$)/i.exec(model);
+  if (gpt) return Number(gpt[1]) >= 5;
+  return /^o\d+(?:\.|-|$)/i.test(model);
+}
+
 // Assemble the Responses body. Optionals are omitted (not null) when absent so
 // Copilot applies its own defaults; `stream` is set by the client, like the chat
 // path. max_output_tokens is the per-model default the route injects.
@@ -237,6 +248,12 @@ export function mapRequestToResponses(req: AnthropicRequest): ResponsesRequest {
   const instructions = mapInstructions(req.system);
   const tools = mapResponsesTools(req.tools);
   const tool_choice = mapResponsesToolChoice(req.tool_choice);
+  const reasoning = isResponsesReasoningModel(req.model);
+  const temperature =
+    req.temperature !== undefined && (!reasoning || req.temperature === 1)
+      ? req.temperature
+      : undefined;
+  const top_p = req.top_p !== undefined && !reasoning ? req.top_p : undefined;
 
   return {
     model: req.model,
@@ -245,8 +262,8 @@ export function mapRequestToResponses(req: AnthropicRequest): ResponsesRequest {
     ...(tools ? { tools } : {}),
     ...(tool_choice ? { tool_choice } : {}),
     ...(req.max_tokens !== undefined ? { max_output_tokens: req.max_tokens } : {}),
-    ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
-    ...(req.top_p !== undefined ? { top_p: req.top_p } : {}),
+    ...(temperature !== undefined ? { temperature } : {}),
+    ...(top_p !== undefined ? { top_p } : {}),
   };
 }
 

@@ -352,8 +352,8 @@ test("non-GPT5 emits max_tokens", () => {
   }
 });
 
-test("GPT-5 series emits max_completion_tokens, not max_tokens", () => {
-  for (const model of ["gpt-5.5", "gpt-5.4", "gpt-5-mini", "gpt-5.3-codex", "gpt-5"]) {
+test("GPT-5+ series emits max_completion_tokens, not max_tokens", () => {
+  for (const model of ["gpt-5.5", "gpt-5.4", "gpt-5-mini", "gpt-5.3-codex", "gpt-5", "gpt-6", "gpt-7.1", "gpt-10-mini"]) {
     const out = mapRequest({ model, messages: [{ role: "user", content: "hi" }], max_tokens: 100 });
     assert.equal(out.max_completion_tokens, 100, model);
     assert.ok(!("max_tokens" in out), model);

@@ -364,12 +364,14 @@ export function toolResultText(content: AnthropicToolResultBlock["content"]): st
   return content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
 }
 
-// The GPT-5 series rejects the legacy `max_tokens` on /chat/completions with
-// "Unsupported parameter ... Use max_completion_tokens instead". Every other
-// family still takes `max_tokens`. Detect GPT-5 by id so the cap lands under the
-// name the model accepts; an unknown/blank value emits nothing (Copilot defaults).
+// GPT-5+ models reject the legacy `max_tokens` on /chat/completions with
+// "Unsupported parameter ... Use max_completion_tokens instead". Earlier GPT-4
+// and other families still take `max_tokens`. Parse the major version so future
+// GPT-6, GPT-7, GPT-10+ releases keep working; an unknown/blank value emits
+// nothing (Copilot defaults).
 export function isGpt5(model: string): boolean {
-  return /^gpt-5(\.|-|$)/i.test(model);
+  const m = /^gpt-(\d+)(?:\.|-|$)/i.exec(model);
+  return m !== null && Number(m[1]) >= 5;
 }
 
 function emitMaxTokens(model: string, value?: number): Record<string, number> {

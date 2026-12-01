@@ -55,6 +55,37 @@ test("system blocks joined into instructions", () => {
   assert.equal(out.instructions, "line one\nline two");
 });
 
+test("reasoning models on /responses drop unsupported temperature (!=1) and top_p", () => {
+  for (const model of ["gpt-10", "gpt-7.2", "gpt-6.1-sol", "gpt-6-sol", "gpt-5.6-sol", "gpt-5.3-codex", "o3-mini", "o10"]) {
+    const dropped = mapRequestToResponses({
+      model,
+      messages: [{ role: "user", content: "hi" }],
+      temperature: 0.2,
+      top_p: 0.9,
+    });
+    assert.equal(dropped.temperature, undefined, `${model} drops temperature=0.2`);
+    assert.equal(dropped.top_p, undefined, `${model} drops top_p`);
+
+    const neutral = mapRequestToResponses({
+      model,
+      messages: [{ role: "user", content: "hi" }],
+      temperature: 1,
+    });
+    assert.equal(neutral.temperature, 1, `${model} keeps temperature=1`);
+  }
+
+  for (const model of ["gpt-4o", "gpt-4.1", "gpt-4"]) {
+    const nonReasoning = mapRequestToResponses({
+      model,
+      messages: [{ role: "user", content: "hi" }],
+      temperature: 0.2,
+      top_p: 0.9,
+    });
+    assert.equal(nonReasoning.temperature, 0.2, `${model} keeps temperature`);
+    assert.equal(nonReasoning.top_p, 0.9, `${model} keeps top_p`);
+  }
+});
+
 test("tools are flat (name at top level), tool_choice flattened", () => {
   const out = mapRequestToResponses({
     model: "gpt-5.5",
