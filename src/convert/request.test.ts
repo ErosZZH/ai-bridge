@@ -366,3 +366,48 @@ test("absent max_tokens emits neither field", () => {
   const b = mapRequest({ model: "gpt-4o", messages: [{ role: "user", content: "hi" }] });
   assert.ok(!("max_tokens" in b) && !("max_completion_tokens" in b));
 });
+
+test("mapRequest preserves thinking blocks only for Claude models, strips them for others", () => {
+  const history = [
+    { role: "user" as const, content: "2 + 2?" },
+    {
+      role: "assistant" as const,
+      content: [
+        { type: "thinking" as const, thinking: "2 + 2 = 4", signature: "sig" },
+        { type: "redacted_thinking" as const, data: "ENC" },
+        { type: "text" as const, text: "4" },
+      ],
+    },
+    { role: "user" as const, content: "and + 3?" },
+  ];
+
+  const claude = mapRequest({ model: "claude-opus-4.8", messages: history });
+  assert.deepEqual(claude.messages[1], {
+    role: "assistant",
+    content: [
+      { type: "thinking", thinking: "2 + 2 = 4", signature: "sig" },
+      { type: "redacted_thinking", data: "ENC" },
+      { type: "text", text: "4" },
+    ],
+  });
+
+  for (const model of ["gemini-4-neon", "gpt-4o"]) {
+    const nonClaude = mapRequest({ model, messages: history });
+    assert.deepEqual(nonClaude.messages[1], { role: "assistant", content: "4" }, model);
+  }
+});
+
+test("thinking-only assistant turn for non-Claude model is omitted rather than emitting empty/invalid parts", () => {
+  const out = mapRequest({
+    model: "gemini-4-neon",
+    messages: [
+      { role: "user", content: "hi" },
+      { role: "assistant", content: [{ type: "thinking", thinking: "pondering" }] },
+      { role: "user", content: "still there?" },
+    ],
+  });
+  assert.deepEqual(out.messages, [
+    { role: "user", content: "hi" },
+    { role: "user", content: "still there?" },
+  ]);
+});

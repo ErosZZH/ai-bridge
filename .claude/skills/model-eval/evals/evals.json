@@ -1,0 +1,23 @@
+{
+  "skill_name": "model-eval",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Evaluate whether ai-bridge fully supports the currently configured model. Skip WebSearch so it runs quickly, and give me a full compatibility report including any code-level gaps.",
+      "expected_output": "A structured Markdown compatibility report for the currently configured model in ~/.claude/settings.json (gemini-4-neon), with live E2E results across all scenarios (WebSearch skipped), a static code audit referencing src/ files, and root-cause analysis for the thinking_replay 400 failure.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "Check if ai-bridge supports gpt-5.5 (skip WebSearch for speed) — I want to know how it routes, whether all features work, and if there are any issues.",
+      "expected_output": "A structured Markdown compatibility report for gpt-5.5 (without mutating ~/.claude/settings.json), identifying its /responses endpoint routing, live E2E pass/fail results across all scenarios, and static code audit of Responses API conversion and tokenizer routing.",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "Does ai-bridge support a model called nonexistent-model-999?",
+      "expected_output": "A clean UNSUPPORTED report showing that catalog resolution failed (404 / not in Copilot catalog), listing similar or available catalog information if applicable, and noting the static resolution rules (exact match, no fuzzy fallback).",
+      "files": []
+    }
+  ]
+}

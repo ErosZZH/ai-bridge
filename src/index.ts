@@ -9,6 +9,7 @@ import {
   writeClaudeSettings,
 } from "./claude-config.js";
 import { loadConfig, makeBaseUrl } from "./config.js";
+import { teardownDocumentBrowser } from "./convert/document.js";
 import { getModels, resolveModel } from "./copilot/models.js";
 import { Logger, ensureLogDir, pruneOldLogs } from "./obs/index.js";
 import { teardownBrowser } from "./search/ddg.js";
@@ -178,6 +179,7 @@ async function main() {
     void (async () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await teardownBrowser().catch(() => {});
+      await teardownDocumentBrowser().catch(() => {});
       clearTimeout(watchdog);
       process.exit(0);
     })();

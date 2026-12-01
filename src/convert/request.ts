@@ -3,6 +3,8 @@
 // purpose: no @anthropic-ai/sdk dep — we only model the fields the bridge maps.
 // Built sub-item by sub-item (Backlog 6a-6f); each fixes one agent-maestro defect.
 
+import { normalizeGeminiSchema } from "./gemini-schema.js";
+
 // --- Anthropic input (subset we map) ---
 
 export type CacheControl = { type: "ephemeral"; ttl?: string };
@@ -237,13 +239,26 @@ export function mapToolChoice(choice?: AnthropicToolChoice): OpenAIToolChoice | 
   }
 }
 
+export type MapMessagesOptions = {
+  // Emit Anthropic-shaped `thinking` / `redacted_thinking` content parts on
+  // assistant turns. Copilot's Claude backend accepts and verifies them; other
+  // chat/completions backends (e.g. Gemini, OpenAI) reject any part type other
+  // than `text` or `image_url` with HTTP 400. Defaults to true for direct
+  // callers; `mapRequest` enables it only for Claude models.
+  preserveThinking?: boolean;
+};
+
 // 6c: messages. One Anthropic message can fan out to several OpenAI ones —
 // assistant tool_use blocks become a tool_calls array on the assistant message,
 // while each user tool_result becomes its own `tool` message keyed by the
 // tool_use_id it answers (OpenAI has no multi-result message). agent-maestro
 // flattened the same 1->N way; the difference here is the OpenAI shape and that
 // we keep tool_use/tool_result ids paired rather than coercing both to text.
-export function mapMessages(messages: AnthropicMessage[]): OpenAIMessage[] {
+export function mapMessages(
+  messages: AnthropicMessage[],
+  options: MapMessagesOptions = {},
+): OpenAIMessage[] {
+  const preserveThinking = options.preserveThinking ?? true;
   const out: OpenAIMessage[] = [];
 
   for (const msg of messages) {
@@ -265,9 +280,13 @@ export function mapMessages(messages: AnthropicMessage[]): OpenAIMessage[] {
       } else if (block.type === "image" || block.type === "document") {
         media.push({ type: "image_url", image_url: { url: sourceUrl(block.source) } });
       } else if (block.type === "thinking") {
-        thinking.push({ type: "thinking", thinking: block.thinking, ...(block.signature ? { signature: block.signature } : {}) });
+        if (preserveThinking) {
+          thinking.push({ type: "thinking", thinking: block.thinking, ...(block.signature ? { signature: block.signature } : {}) });
+        }
       } else if (block.type === "redacted_thinking") {
-        thinking.push({ type: "redacted_thinking", data: block.data });
+        if (preserveThinking) {
+          thinking.push({ type: "redacted_thinking", data: block.data });
+        }
       } else if (block.type === "tool_use") {
         toolCalls.push({
           id: block.id,
@@ -358,6 +377,10 @@ function emitMaxTokens(model: string, value?: number): Record<string, number> {
   return isGpt5(model) ? { max_completion_tokens: value } : { max_tokens: value };
 }
 
+export function isClaude(model: string): boolean {
+  return /^claude-/i.test(model);
+}
+
 // 6f: assemble the full chat/completions body. system message goes first, then
 // the mapped turns; tools/tool_choice via the 6b/6e mappers; scalars verbatim
 // except stop_sequences -> OpenAI `stop`. Optionals are omitted (not null) when
@@ -365,8 +388,14 @@ function emitMaxTokens(model: string, value?: number): Record<string, number> {
 // output cap is emitted under the family-correct key (see emitMaxTokens).
 export function mapRequest(req: AnthropicRequest): OpenAIRequest {
   const system = mapSystem(req.system);
-  const messages = mapMessages(req.messages);
-  const tools = mapTools(req.tools);
+  const messages = mapMessages(req.messages, { preserveThinking: isClaude(req.model) });
+  const mappedTools = mapTools(req.tools);
+  const tools = /^gemini-/i.test(req.model)
+    ? mappedTools?.map((tool) => ({
+        ...tool,
+        function: { ...tool.function, parameters: normalizeGeminiSchema(tool.function.parameters) },
+      }))
+    : mappedTools;
   const tool_choice = mapToolChoice(req.tool_choice);
 
   return {

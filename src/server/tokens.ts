@@ -65,16 +65,24 @@ function partText(part: OpenAIContentPart): string {
 
 // Gemini tokenizers are keyed by model id and memoized — constructing one may
 // fetch the vocab, so we never build the same one twice. The import is lazy so
-// GPT/Claude requests never load @google/genai at all.
+// GPT/Claude requests never load @google/genai at all. Newer Gemini IDs (e.g.
+// gemini-4-neon, gemini-3.5-*) are not yet in @google/genai's hardcoded model
+// table, so fall back to `gemini-2.5-pro` (same SentencePiece vocab) before
+// dropping all the way to the char/3.5 heuristic.
+const GEMINI_FALLBACK_MODEL = "gemini-2.5-pro";
 type GeminiTokenizer = { countTokens(text: string): Promise<{ totalTokens?: number }> };
 const geminiByModel = new Map<string, Promise<GeminiTokenizer>>();
 
 async function geminiTokenizer(model: string): Promise<GeminiTokenizer> {
   let pending = geminiByModel.get(model);
   if (!pending) {
-    pending = import("@google/genai/tokenizer").then(
-      ({ LocalTokenizer }) => new LocalTokenizer(model) as GeminiTokenizer,
-    );
+    pending = import("@google/genai/tokenizer").then(({ LocalTokenizer }) => {
+      try {
+        return new LocalTokenizer(model) as GeminiTokenizer;
+      } catch {
+        return new LocalTokenizer(GEMINI_FALLBACK_MODEL) as GeminiTokenizer;
+      }
+    });
     geminiByModel.set(model, pending);
   }
   return pending;

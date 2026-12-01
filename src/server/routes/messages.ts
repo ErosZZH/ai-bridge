@@ -23,6 +23,7 @@ import {
   createResponsesConversionContext,
   mapRequestToResponses,
   mapResponsesResponse,
+  resolveRequestDocuments,
   streamResponsesResponse,
 } from "../../convert/index.js";
 import { readConfiguredModel } from "../../claude-config.js";
@@ -180,7 +181,9 @@ async function handleMessages(c: Ctx): Promise<Response> {
   // which resolveModel strips to match the catalog — but Copilot only knows the
   // bare id, so sending the suffixed form makes it return an error-shaped body
   // that crashes the response mapper. `auto` has no catalog entry; pass it through.
-  const body = withResolvedModel(withDefaultBudget(raw, info), info);
+  // Also resolve any `document` blocks (PDF/text) into Copilot-compatible `text`
+  // or rendered `image` blocks before mapping (no-op when absent).
+  const body = await resolveRequestDocuments(withResolvedModel(withDefaultBudget(raw, info), info));
   const signal = c.req.raw.signal;
   const scope: ErrorScope = { endpoint: "/v1/messages", model: body.model, request: raw };
 
@@ -409,7 +412,7 @@ async function handleCountTokens(c: Ctx): Promise<Response> {
     return c.json(anthropicError("not_found_error", `model '${body.model}' not found`), 404);
   }
 
-  const resolved = withResolvedModel(body, info);
+  const resolved = await resolveRequestDocuments(withResolvedModel(body, info));
   const openai = mapRequest(resolved);
   const input_tokens = await countInputTokens(openai, info?.vendor ?? "", resolved.model);
   logger.debug("/v1/messages/count_tokens", { model: resolved.model, input_tokens });
