@@ -17,20 +17,25 @@ type CurlResponseInit = {
   stream: boolean;
   // Pushed by the libcurl WRITEFUNCTION as bytes arrive; closed on `end`/`error`.
   chunks: AsyncQueue;
+  // Tears down the underlying libcurl transfer when a streaming reader cancels early.
+  cancel?: () => void;
 };
 
 // A single-producer/single-consumer byte queue bridging libcurl's push-based
 // WRITEFUNCTION to the pull-based getReader().read() the stream loop expects.
-class AsyncQueue {
+export class AsyncQueue {
   private buffers: Uint8Array[] = [];
-  private waiting: ((r: { value: Uint8Array; done: boolean }) => void) | null = null;
+  private waiting: {
+    resolve: (r: { value: Uint8Array; done: boolean }) => void;
+    reject: (err: Error) => void;
+  } | null = null;
   private ended = false;
   private error: Error | null = null;
 
   push(chunk: Uint8Array): void {
     if (this.ended) return;
     if (this.waiting) {
-      const resolve = this.waiting;
+      const { resolve } = this.waiting;
       this.waiting = null;
       resolve({ value: chunk, done: false });
     } else {
@@ -43,21 +48,20 @@ class AsyncQueue {
     this.ended = true;
     this.error = error ?? null;
     if (this.waiting) {
-      const resolve = this.waiting;
+      const waiter = this.waiting;
       this.waiting = null;
-      // A reader awaiting when an error lands is rejected via the stored error
-      // on the next read; here we just release it as done.
-      resolve({ value: new Uint8Array(0), done: true });
+      if (this.error) waiter.reject(this.error);
+      else waiter.resolve({ value: new Uint8Array(0), done: true });
     }
   }
 
   read(): Promise<{ value: Uint8Array; done: boolean }> {
-    if (this.error && this.buffers.length === 0) return Promise.reject(this.error);
     const next = this.buffers.shift();
     if (next) return Promise.resolve({ value: next, done: false });
+    if (this.error) return Promise.reject(this.error);
     if (this.ended) return Promise.resolve({ value: new Uint8Array(0), done: true });
-    return new Promise((resolve) => {
-      this.waiting = resolve;
+    return new Promise((resolve, reject) => {
+      this.waiting = { resolve, reject };
     });
   }
 
@@ -88,7 +92,13 @@ class CurlResponse {
   readonly status: number;
   readonly statusText: string;
   readonly ok: boolean;
-  readonly body: { getReader: () => { read: () => Promise<{ value: Uint8Array; done: boolean }> } } | null;
+  readonly body: {
+    getReader: () => {
+      read: () => Promise<{ value: Uint8Array; done: boolean }>;
+      cancel: () => Promise<void>;
+      releaseLock: () => void;
+    };
+  } | null;
   private readonly chunks: AsyncQueue;
 
   constructor(init: CurlResponseInit) {
@@ -96,8 +106,17 @@ class CurlResponse {
     this.statusText = init.statusText;
     this.ok = init.status >= 200 && init.status < 300;
     this.chunks = init.chunks;
+    const cancel = init.cancel;
     this.body = init.stream
-      ? { getReader: () => ({ read: () => this.chunks.read() }) }
+      ? {
+          getReader: () => ({
+            read: () => this.chunks.read(),
+            cancel: async () => {
+              cancel?.();
+            },
+            releaseLock: () => {},
+          }),
+        }
       : null;
   }
 
@@ -169,12 +188,33 @@ function curlFetchImpl(
       if (onAbort && signal) signal.removeEventListener("abort", onAbort);
     };
 
+    const cancelTransfer = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      chunks.end();
+      try {
+        curl.close();
+      } catch {
+        // already closing
+      }
+    };
+
     curl.setOpt("URL", url);
     if (init.method && init.method !== "GET") curl.setOpt("CUSTOMREQUEST", init.method);
     if (headers.length) curl.setOpt("HTTPHEADER", headers);
     if (init.body != null) curl.setOpt("POSTFIELDS", String(init.body));
     // Follow redirects the way fetch does; keep it conservative.
     curl.setOpt("FOLLOWLOCATION", true);
+    // Do not deliver HTTPS proxy `200 Connection established` headers to
+    // HEADERFUNCTION, or we would resolve status=200 before the origin responds.
+    curl.setOpt("SUPPRESS_CONNECT_HEADERS", true);
+    // Keep idle TCP connections alive and bound connect hangs so a silently
+    // dropped upstream connection surfaces an error instead of stalling forever.
+    curl.setOpt("CONNECTTIMEOUT_MS", 30_000);
+    curl.setOpt("TCP_KEEPALIVE", 1);
+    curl.setOpt("TCP_KEEPIDLE", 30);
+    curl.setOpt("TCP_KEEPINTVL", 15);
 
     // Push body bytes to the queue as they arrive. Returning the byte count
     // tells libcurl we consumed them. The same queue feeds both the streaming
@@ -187,21 +227,39 @@ function curlFetchImpl(
     // Parse the HTTP status from the response's status line ourselves (libcurl
     // delivers each header line here, status line first). Avoids getInfo() mid
     // transfer, which can throw inside the C callback and silently stall the
-    // perform. Resolve the Response once the header block ends (blank line) so
-    // streaming consumers can read while the body is still arriving; callers
+    // perform. Resolve the Response once the final header block ends (blank line)
+    // so streaming consumers can read while the body is still arriving; callers
     // read res.status before the body, so status must be known by resolve time.
     let resolvedStatus = false;
     let status = 0;
+    let hasLocation = false;
     const resolveOnce = () => {
       if (resolvedStatus || settled) return;
       resolvedStatus = true;
-      resolve(new CurlResponse({ status, statusText: reason(status), stream, chunks }));
+      resolve(
+        new CurlResponse({
+          status,
+          statusText: reason(status),
+          stream,
+          chunks,
+          cancel: cancelTransfer,
+        }),
+      );
     };
     curl.setOpt(Curl.option.HEADERFUNCTION, (buf: Buffer) => {
       const line = buf.toString("latin1");
       const m = /^HTTP\/[\d.]+\s+(\d{3})/.exec(line);
-      if (m) status = Number(m[1]); // a redirect chain resets this to the final hop
-      else if (line === "\r\n" || line === "\n") resolveOnce(); // end of a header block
+      if (m) {
+        status = Number(m[1]); // a redirect chain resets this to the final hop
+        hasLocation = false;
+      } else if (/^location:/i.test(line)) {
+        hasLocation = true;
+      } else if (line === "\r\n" || line === "\n") {
+        // Skip 1xx interim responses (e.g. 100 Continue) and 3xx redirects that
+        // FOLLOWLOCATION will follow; resolve only on the final response headers.
+        const isRedirect = status >= 300 && status < 400 && hasLocation;
+        if (status >= 200 && !isRedirect) resolveOnce();
+      }
       return buf.length;
     });
 
@@ -212,7 +270,15 @@ function curlFetchImpl(
       if (!resolvedStatus) {
         status = status || statusCode;
         resolvedStatus = true;
-        resolve(new CurlResponse({ status, statusText: reason(status), stream, chunks }));
+        resolve(
+          new CurlResponse({
+            status,
+            statusText: reason(status),
+            stream,
+            chunks,
+            cancel: cancelTransfer,
+          }),
+        );
       }
       chunks.end();
       curl.close();

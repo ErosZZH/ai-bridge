@@ -113,6 +113,29 @@ export async function chatCompletion(
   return (await res.json()) as ChatCompletion;
 }
 
+function parseStreamPayload(payload: string, status: number): ChatCompletionChunk {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payload);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new CopilotRequestError(
+      `chat/completions stream returned malformed JSON: ${detail}`,
+      status,
+      payload,
+    );
+  }
+  if (parsed && typeof parsed === "object" && "error" in parsed && (parsed as { error?: unknown }).error) {
+    const errObj = (parsed as { error: unknown }).error;
+    const msg =
+      typeof errObj === "object" && errObj !== null && "message" in errObj && typeof (errObj as { message?: unknown }).message === "string"
+        ? (errObj as { message: string }).message
+        : JSON.stringify(errObj);
+    throw new CopilotRequestError(`chat/completions stream error: ${msg}`, status, payload);
+  }
+  return parsed as ChatCompletionChunk;
+}
+
 // Yield each OpenAI chunk as it arrives; `[DONE]` ends the stream. Buffering is
 // line-based so a chunk split across reads is reassembled before parsing.
 export async function* streamChatCompletion(
@@ -125,19 +148,63 @@ export async function* streamChatCompletion(
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    const lines = buf.split("\n");
-    buf = lines.pop() ?? "";
-    for (const line of lines) {
+  let sawAnyData = false;
+  let nonSsePreview = "";
+  let finished = false;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        finished = true;
+        buf += decoder.decode();
+        break;
+      }
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        if (!trimmed.startsWith("data:")) {
+          if (!sawAnyData && !trimmed.startsWith(":") && !trimmed.startsWith("event:") && !trimmed.startsWith("id:") && !trimmed.startsWith("retry:")) {
+            if (nonSsePreview.length < 1024) nonSsePreview += (nonSsePreview ? "\n" : "") + trimmed;
+          }
+          continue;
+        }
+        sawAnyData = true;
+        const payload = trimmed.slice(5).trim();
+        if (payload === "[DONE]") return;
+        if (payload) yield parseStreamPayload(payload, res.status);
+      }
+    }
+    for (const line of buf.split("\n")) {
       const trimmed = line.trim();
-      if (!trimmed.startsWith("data:")) continue;
+      if (!trimmed) continue;
+      if (!trimmed.startsWith("data:")) {
+        if (!sawAnyData && !trimmed.startsWith(":") && !trimmed.startsWith("event:") && !trimmed.startsWith("id:") && !trimmed.startsWith("retry:")) {
+          if (nonSsePreview.length < 1024) nonSsePreview += (nonSsePreview ? "\n" : "") + trimmed;
+        }
+        continue;
+      }
+      sawAnyData = true;
       const payload = trimmed.slice(5).trim();
       if (payload === "[DONE]") return;
-      if (payload) yield JSON.parse(payload) as ChatCompletionChunk;
+      if (payload) yield parseStreamPayload(payload, res.status);
     }
+    if (!sawAnyData) {
+      throw new CopilotRequestError(
+        nonSsePreview
+          ? `chat/completions stream returned non-SSE body: ${nonSsePreview.slice(0, 200)}`
+          : "chat/completions stream ended before any data was received",
+        res.status,
+        nonSsePreview,
+      );
+    }
+  } finally {
+    if (!finished) {
+      await reader.cancel?.().catch(() => {});
+    }
+    reader.releaseLock?.();
   }
 }
 

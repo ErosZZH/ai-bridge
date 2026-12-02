@@ -116,6 +116,7 @@ export type ResponsesResponse = {
   id?: string;
   model?: string;
   status?: "completed" | "incomplete" | "failed" | string;
+  error?: { code?: string; message?: string } | null;
   incomplete_details?: { reason?: string } | null;
   output?: ResponsesOutputItem[];
   usage?: ResponsesUsage;
@@ -388,6 +389,8 @@ type ResponsesStreamEvent = {
   call_id?: string;
   item?: ResponsesStreamItem;
   response?: ResponsesResponse;
+  code?: string;
+  message?: string;
 };
 
 type PendingCall = {
@@ -585,11 +588,16 @@ export async function* streamResponsesResponse(
   };
 
   for await (const ev of events) {
-    if (
-      ev.type === "response.completed" ||
-      ev.type === "response.incomplete" ||
-      ev.type === "response.failed"
-    ) {
+    if (ev.type === "response.failed") {
+      const err = ev.response?.error;
+      const detail = err?.message || err?.code || "upstream response failed";
+      throw new Error(`responses stream failed: ${detail}`);
+    }
+    if (ev.type === "error") {
+      const detail = ev.message || ev.code || "upstream stream error";
+      throw new Error(`responses stream error: ${detail}`);
+    }
+    if (ev.type === "response.completed" || ev.type === "response.incomplete") {
       if (ev.response?.usage) usage = ev.response.usage;
       if (ev.response) stopReason = stopReasonFor(ev.response, state.calls.length > 0);
       continue;

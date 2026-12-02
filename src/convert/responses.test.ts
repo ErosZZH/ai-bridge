@@ -587,3 +587,31 @@ test("empty stream still yields a well-formed envelope", async () => {
   const out = await collect(streamResponsesResponse(feed([{ type: "response.completed", response: { status: "completed" } }]), "gpt-5.5", 0, noTools));
   assert.deepEqual(out.map((e) => e.type), ["message_start", "message_delta", "message_stop"]);
 });
+
+test("streamResponsesResponse throws on response.failed and error events instead of synthesizing end_turn", async () => {
+  await assert.rejects(
+    () =>
+      collect(
+        streamResponsesResponse(
+          feed([{ type: "response.failed", response: { status: "failed", error: { message: "server overloaded" } } }]),
+          "gpt-5.5",
+          0,
+          noTools,
+        ),
+      ),
+    /server overloaded/,
+  );
+
+  await assert.rejects(
+    () =>
+      collect(
+        streamResponsesResponse(
+          feed([{ type: "error", code: "rate_limit", message: "too many requests" }]),
+          "gpt-5.5",
+          0,
+          noTools,
+        ),
+      ),
+    /too many requests/,
+  );
+});
