@@ -455,6 +455,9 @@ export async function* streamResponse(
   let usage: CopilotUsage | undefined;
   let sawTool = false;
   let started = false;
+  let sawFinishReason = false;
+  let chunkCount = 0;
+  let lastChunk: OpenAIStreamChunk | undefined;
 
   // message_start must be the first event; emit it lazily on the first chunk so
   // any usage already present is included, but never later than block events.
@@ -482,11 +485,16 @@ export async function* streamResponse(
   };
 
   for await (const chunk of chunks) {
+    chunkCount++;
+    lastChunk = chunk;
     if (chunk.usage) usage = chunk.usage;
 
     const choice = chunk.choices?.[0];
     if (choice?.delta?.tool_calls?.length) sawTool = true;
-    if (choice?.finish_reason) stopReason = mapStopReason(choice.finish_reason);
+    if (choice?.finish_reason) {
+      sawFinishReason = true;
+      stopReason = mapStopReason(choice.finish_reason);
+    }
 
     const events = chunkToEvents(state, chunk);
     if (events.length) {
@@ -495,7 +503,20 @@ export async function* streamResponse(
     }
   }
 
-  // A stream that produced nothing still needs a well-formed envelope.
+  // If the upstream stream ended without emitting any visible content or tool
+  // calls (e.g. a silent drop after role/reasoning-only chunks or an empty
+  // stream), surface an error instead of synthesizing an empty 200 completion.
+  // That way the route writes a capture file and emits an SSE `error` event
+  // rather than letting the client see a contentless message_start/message_stop.
+  if (state.next === 0) {
+    const detail = lastChunk
+      ? ` (${chunkCount} chunks, finish_reason=${sawFinishReason ? stopReason : "none"}, last=${JSON.stringify(lastChunk).slice(0, 300)})`
+      : " (0 chunks)";
+    throw new Error(`upstream stream ended without any content blocks${detail}`);
+  }
+
+  // A stream that produced content always already called ensureStarted(); keep
+  // the guard in case of future block emitters.
   yield* ensureStarted();
 
   if (state.openKind !== null) yield { type: "content_block_stop", index: state.openIndex };

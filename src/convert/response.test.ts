@@ -306,7 +306,22 @@ test("two parallel tool calls -> two distinct blocks keyed by their index", asyn
   assert.deepEqual(argDeltas.map((e) => (e as { index: number }).index), [0, 1]);
 });
 
-test("empty stream still yields a well-formed envelope", async () => {
-  const events = await collect(streamResponse(gen([]), "gpt-4o"));
-  assert.deepEqual(events.map((e) => e.type), ["message_start", "message_delta", "message_stop"]);
+test("empty or metadata-only stream throws instead of synthesizing an empty completion", async () => {
+  await assert.rejects(
+    () => collect(streamResponse(gen([]), "gpt-4o")),
+    /ended without any content blocks \(0 chunks\)/,
+  );
+  await assert.rejects(
+    () =>
+      collect(
+        streamResponse(
+          gen([
+            { choices: [{ delta: { role: "assistant", content: null }, finish_reason: null }] },
+            { choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 0, total_tokens: 10 } },
+          ]),
+          "gemini-4-neon",
+        ),
+      ),
+    /ended without any content blocks \(2 chunks, finish_reason=end_turn/,
+  );
 });

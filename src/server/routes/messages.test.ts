@@ -1076,3 +1076,29 @@ test("POST /v1/messages leaves requests without web_search untouched", async () 
   assert.deepEqual(body.content, [{ type: "text", text: "plain" }]);
   assert.equal(searched, false);
 });
+
+test("POST /v1/messages (stream) emits an SSE error and capture file on a contentless upstream stream", async () => {
+  const before = new Set(readdirSync(TEST_LOG_DIR));
+  const server = app(async () =>
+    sse([
+      { choices: [{ delta: { role: "assistant", content: null }, finish_reason: null }] },
+      { choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 0, total_tokens: 10 } },
+    ]),
+  );
+  const res = await post(server, "/v1/messages", {
+    model: "gpt-4o",
+    stream: true,
+    messages: [{ role: "user", content: "hi" }],
+  });
+  assert.equal(res.status, 200);
+  const text = await res.text();
+  assert.match(text, /^event: error$/m);
+  assert.match(text, /ended without any content blocks/);
+  assert.doesNotMatch(text, /^event: message_start$/m);
+  assert.doesNotMatch(text, /^event: message_stop$/m);
+  const added = readdirSync(TEST_LOG_DIR).filter((f) => !before.has(f));
+  assert.equal(added.length, 1);
+  const capture = JSON.parse(readFileSync(join(TEST_LOG_DIR, added[0]), "utf8"));
+  assert.match(capture.error.message, /ended without any content blocks/);
+});
+

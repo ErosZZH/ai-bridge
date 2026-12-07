@@ -583,9 +583,19 @@ test("stream rejects an unadvertised parallel call before emitting a tool block"
   );
 });
 
-test("empty stream still yields a well-formed envelope", async () => {
-  const out = await collect(streamResponsesResponse(feed([{ type: "response.completed", response: { status: "completed" } }]), "gpt-5.5", 0, noTools));
-  assert.deepEqual(out.map((e) => e.type), ["message_start", "message_delta", "message_stop"]);
+test("empty or contentless stream throws instead of synthesizing an empty completion", async () => {
+  await assert.rejects(
+    () =>
+      collect(
+        streamResponsesResponse(
+          feed([{ type: "response.completed", response: { status: "completed" } }]),
+          "gpt-5.5",
+          0,
+          noTools,
+        ),
+      ),
+    /ended without any content blocks \(1 events, terminal=true, last=response\.completed\)/,
+  );
 });
 
 test("streamResponsesResponse throws on response.failed and error events instead of synthesizing end_turn", async () => {

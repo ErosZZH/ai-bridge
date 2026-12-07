@@ -315,11 +315,27 @@ function streamMessages(
     async (sse) => {
       const chunks = streamChatCompletion(openai, signal) as AsyncIterable<OpenAIStreamChunk>;
       try {
+        let blocks = 0;
+        let stopReason: string | null = null;
+        let usage: { input_tokens: number; output_tokens: number; cache_read_input_tokens: number } | undefined;
         for await (const event of streamResponse(chunks, model, inputTokensEstimate)) {
           if (signal.aborted) break;
+          if (event.type === "content_block_start") blocks++;
+          if (event.type === "message_delta") {
+            stopReason = event.delta.stop_reason;
+            usage = event.usage;
+          }
           await sse.writeSSE({ event: event.type, data: JSON.stringify(event) });
         }
-        logger.info("/v1/messages (stream) done", { model, status: 200 });
+        logger.info("/v1/messages (stream) done", {
+          model,
+          blocks,
+          stop_reason: stopReason,
+          ...(usage
+            ? { in: usage.input_tokens, out: usage.output_tokens, cache_read: usage.cache_read_input_tokens }
+            : {}),
+          status: 200,
+        });
       } catch (err) {
         if (signal.aborted) return; // client went away — nothing to report
         await writeErrorEvent(c, sse, err, scope);
@@ -350,6 +366,9 @@ function streamResponsesMessages(
     async (sse) => {
       const events = streamResponsesCompletion(req, signal);
       try {
+        let blocks = 0;
+        let stopReason: string | null = null;
+        let usage: { input_tokens: number; output_tokens: number; cache_read_input_tokens: number } | undefined;
         for await (const event of streamResponsesResponse(
           events as never,
           model,
@@ -357,9 +376,22 @@ function streamResponsesMessages(
           conversionContext,
         )) {
           if (signal.aborted) break;
+          if (event.type === "content_block_start") blocks++;
+          if (event.type === "message_delta") {
+            stopReason = event.delta.stop_reason;
+            usage = event.usage;
+          }
           await sse.writeSSE({ event: event.type, data: JSON.stringify(event) });
         }
-        logger.info("/v1/messages (stream, responses) done", { model, status: 200 });
+        logger.info("/v1/messages (stream, responses) done", {
+          model,
+          blocks,
+          stop_reason: stopReason,
+          ...(usage
+            ? { in: usage.input_tokens, out: usage.output_tokens, cache_read: usage.cache_read_input_tokens }
+            : {}),
+          status: 200,
+        });
       } catch (err) {
         if (signal.aborted) return;
         await writeErrorEvent(c, sse, err, scope);

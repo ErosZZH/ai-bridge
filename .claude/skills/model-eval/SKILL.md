@@ -26,7 +26,7 @@ Options:
 - `--skip-search`: skip the headless Chrome WebSearch probe (only pass if the user asks for a quick run or Chrome is unavailable).
 - `--only <id1,id2>`: run only `catalog_resolution` plus the named scenario IDs — ideal for fast (~5s) re-verification after fixing a specific failure.
 
-The script outputs a JSON report covering **21 scenarios**:
+The script outputs a JSON report covering **22 scenarios**:
 1. `catalog_resolution` — exact Copilot `/models` lookup, endpoint selection (`/chat/completions` vs `/responses`), token limits, and model-family flags
 2. `suffix_1m_resolution` — `[1m]` suffix stripping & `withClaudeCode1mSuffix` band check
 3. `token_usage_accuracy` — local `countInputTokens()` vs real upstream prompt tokens (ratio check), silent tokenizer fallback detection (e.g. `@google/genai` `LocalTokenizer` falling back to `char/3.5`), and non-double-counting invariant (`input_tokens + cache_read + cache_creation === raw_prompt_tokens`)
@@ -47,7 +47,8 @@ The script outputs a JSON report covering **21 scenarios**:
 18. `multimodal_output` — rich/SVG output check & raw response content-shape inspection (flags if upstream returns array-shaped `message.content` or non-text output parts that `response.ts`/`responses.ts` would drop)
 19. `thinking_replay` — replaying prior assistant `thinking` + `redacted_thinking` blocks in conversation history
 20. `max_tokens_truncation` — small `max_tokens` maps to `stop_reason: "max_tokens"`
-21. `web_search` — streaming WebSearch emulation (`runAndStreamWebSearch`: SSE lifecycle + `server_tool_use` + inline `web_search_tool_result`)
+21. `empty_stream_error` — regression guard verifying that a contentless upstream stream (metadata/usage-only or reasoning-only `delta.content: null` on `max_tokens: 1`) throws instead of synthesizing a silent empty `message_start`/`message_stop` 200 completion
+22. `web_search` — streaming WebSearch emulation (`runAndStreamWebSearch`: SSE lifecycle + `server_tool_use` + inline `web_search_tool_result`)
 
 If the script fails due to missing Copilot credentials (`CopilotAuthError`), report that clearly and tell the user to run `ai-bridge login` first; still complete Step 3 (Static Code Audit) so the user gets useful analysis.
 

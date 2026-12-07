@@ -566,6 +566,9 @@ export async function* streamResponsesResponse(
   let usage: ResponsesUsage | undefined;
   let stopReason: AnthropicStopReason = "end_turn";
   let started = false;
+  let sawTerminal = false;
+  let eventCount = 0;
+  let lastEventType: string | undefined;
 
   const start = function* (): Generator<AnthropicStreamEvent> {
     if (started) return;
@@ -588,6 +591,8 @@ export async function* streamResponsesResponse(
   };
 
   for await (const ev of events) {
+    eventCount++;
+    lastEventType = ev.type;
     if (ev.type === "response.failed") {
       const err = ev.response?.error;
       const detail = err?.message || err?.code || "upstream response failed";
@@ -598,6 +603,7 @@ export async function* streamResponsesResponse(
       throw new Error(`responses stream error: ${detail}`);
     }
     if (ev.type === "response.completed" || ev.type === "response.incomplete") {
+      sawTerminal = true;
       if (ev.response?.usage) usage = ev.response.usage;
       if (ev.response) stopReason = stopReasonFor(ev.response, state.calls.length > 0);
       continue;
@@ -624,6 +630,15 @@ export async function* streamResponsesResponse(
     }
 
     handleToolEvent(state, ev, context);
+  }
+
+  // If the upstream stream ended without any text or function calls, fail
+  // loudly so the route captures the failure and sends an SSE `error` event
+  // instead of synthesizing an empty 200 completion.
+  if (state.next === 0 && state.calls.length === 0) {
+    throw new Error(
+      `upstream responses stream ended without any content blocks (${eventCount} events, terminal=${sawTerminal}, last=${lastEventType ?? "none"})`,
+    );
   }
 
   // Tool calls are buffered so interleaved upstream fragments become legal,

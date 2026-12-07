@@ -1348,7 +1348,121 @@ async function main() {
     );
   }
 
-  // 20. Streaming WebSearch emulation (matches Claude Code's actual streaming path)
+  // 20. Regression: contentless stream must throw instead of synthesizing an empty 200 completion
+  if (shouldRun("empty_stream_error")) {
+    results.push(
+      await runScenario(
+        "empty_stream_error",
+        "Streaming Safety",
+        "Contentless upstream stream errors instead of silent empty completion",
+        async () => {
+          // 1) Deterministic mapper guard on the model's active endpoint:
+          //    metadata/usage-only upstream chunks with zero visible text/tool_calls
+          //    must reject rather than emitting message_start -> message_delta -> message_stop.
+          const mapperEvents: AnthropicStreamEvent[] = [];
+          let mapperErr: string | null = null;
+          try {
+            if (info.endpoint === "responses") {
+              async function* emptyResp() {
+                yield { type: "response.created", response: { id: "r_empty" } };
+                yield {
+                  type: "response.completed",
+                  response: { status: "completed", usage: { input_tokens: 10, output_tokens: 0 } },
+                };
+              }
+              const ctx = createResponsesConversionContext(
+                mapRequestToResponses({
+                  model: info.id,
+                  max_tokens: 16,
+                  messages: [{ role: "user", content: "hi" }],
+                }),
+              );
+              for await (const ev of streamResponsesResponse(emptyResp() as never, info.id, 10, ctx)) {
+                mapperEvents.push(ev);
+              }
+            } else {
+              async function* emptyChat(): AsyncGenerator<OpenAIStreamChunk> {
+                yield { choices: [{ delta: { role: "assistant", content: null }, finish_reason: null }] };
+                yield {
+                  choices: [{ delta: {}, finish_reason: "stop" }],
+                  usage: { prompt_tokens: 10, completion_tokens: 0, total_tokens: 10 },
+                };
+              }
+              for await (const ev of streamResponse(emptyChat(), info.id, 10)) {
+                mapperEvents.push(ev);
+              }
+            }
+          } catch (err) {
+            mapperErr = err instanceof Error ? err.message : String(err);
+          }
+
+          if (!mapperErr || !/without any content blocks/.test(mapperErr)) {
+            return {
+              status: "FAIL",
+              summary: mapperErr
+                ? `Unexpected error on contentless stream: ${mapperErr}`
+                : `Contentless stream silently emitted ${mapperEvents.length} events (${mapperEvents.map((e) => e.type).join(", ")})`,
+              details: { mapperEvents, mapperErr },
+            };
+          }
+          if (mapperEvents.length > 0) {
+            return {
+              status: "FAIL",
+              summary: `Contentless stream emitted ${mapperEvents.length} events before throwing`,
+              details: { mapperEvents, mapperErr },
+            };
+          }
+
+          // 2) Live tight-budget probe (max_tokens=1): reasoning models spend the 1 token
+          //    on internal reasoning and return delta.content=null, which must also throw
+          //    instead of yielding a contentless message_start/message_stop envelope;
+          //    non-reasoning models may emit a 1-token visible block, which is also valid.
+          let liveNote = "";
+          try {
+            const { events } = await executeStream(
+              {
+                model: info.id,
+                max_tokens: 1,
+                messages: [{ role: "user", content: "Explain quantum chromodynamics in detail." }],
+              },
+              info,
+            );
+            const hasContentBlock = events.some((e) => e.type === "content_block_start");
+            if (!hasContentBlock) {
+              return {
+                status: "FAIL",
+                summary: `Live max_tokens=1 stream yielded ${events.length} events with zero content blocks`,
+                details: { events },
+              };
+            }
+            liveNote = `live max_tokens=1 emitted valid content block (${events.length} events)`;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (/without any content blocks/.test(msg)) {
+              liveNote = "live max_tokens=1 reasoning-only stream surfaced error as expected";
+            } else if (err instanceof CopilotRequestError && err.status === 400) {
+              // Some models enforce a minimum max_tokens > 1 (e.g. min 16 on /responses).
+              liveNote = `live max_tokens=1 rejected by upstream (HTTP 400); mapper guard verified`;
+            } else {
+              return {
+                status: "WARN",
+                summary: `Mapper guard passed, but live max_tokens=1 threw unexpected error: ${msg.slice(0, 120)}`,
+                details: { liveError: msg },
+              };
+            }
+          }
+
+          return {
+            status: "PASS",
+            summary: `Contentless stream rejected cleanly (0 events leaked); ${liveNote}`,
+            details: { mapperErr, liveNote },
+          };
+        },
+      ),
+    );
+  }
+
+  // 21. Streaming WebSearch emulation (matches Claude Code's actual streaming path)
   if (shouldRun("web_search")) {
     if (skipSearch) {
       results.push({
