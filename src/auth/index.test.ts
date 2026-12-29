@@ -13,6 +13,7 @@ import {
   reauthCopilotToken,
   readGitHubTokens,
 } from "./index.js";
+import { COPILOT_CLIENT_ID } from "./device.js";
 
 const FAR_FUTURE = Math.floor(Date.now() / 1000) + 3600;
 
@@ -127,6 +128,25 @@ test("reads and deduplicates credentials across all files and directories", () =
     writeFileSync(join(dirs[0], "apps.json"), "not json");
     assert.deepEqual(readGitHubTokens(dirs).map((token) => token.token), [
       "oauth-hosts", "oauth-stale", "oauth-roaming",
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("readGitHubTokens prioritizes the current COPILOT_CLIENT_ID entry over legacy keys", () => {
+  const root = mkdtempSync(join(tmpdir(), "ai-bridge-pref-"));
+  try {
+    writeFileSync(
+      join(root, "apps.json"),
+      JSON.stringify({
+        "github.com:Iv1.b507a08c87ecfe98": { oauth_token: "ghu_expired", user: "rick" },
+        [`github.com:${COPILOT_CLIENT_ID}`]: { oauth_token: "gho_current", user: "rick" },
+      }),
+    );
+    assert.deepEqual(readGitHubTokens([root]).map((t) => t.token), [
+      "gho_current",
+      "ghu_expired",
     ]);
   } finally {
     rmSync(root, { recursive: true, force: true });

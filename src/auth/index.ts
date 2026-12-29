@@ -77,16 +77,20 @@ export function findCopilotConfigDirs(): string[] {
 
 function extractTokens(parsed: unknown): GitHubToken[] {
   if (!parsed || typeof parsed !== "object") return [];
+  const preferredKey = `github.com:${COPILOT_CLIENT_ID}`;
+  const preferred: GitHubToken[] = [];
   const found: GitHubToken[] = [];
   for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
     if (!key.startsWith("github.com")) continue;
     if (!value || typeof value !== "object") continue;
     const { oauth_token, user } = value as { oauth_token?: string; user?: string };
     if (typeof oauth_token === "string" && oauth_token.length > 0) {
-      found.push({ token: oauth_token, user: user ?? "unknown" });
+      const entry = { token: oauth_token, user: user ?? "unknown" };
+      if (key === preferredKey) preferred.push(entry);
+      else found.push(entry);
     }
   }
-  return found;
+  return [...preferred, ...found];
 }
 
 // All on-disk candidates. apps.json often holds both a GitHub-App (ghu_) and

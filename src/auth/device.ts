@@ -5,10 +5,11 @@
 
 import { CopilotAuthError, USER_AGENT } from "./index.js";
 
-// VS Code Copilot's classic OAuth-app client id. This is the id GitHub's device
-// endpoint accepts for a token that subsequently exchanges at
-// copilot_internal/v2/token. (App-style Iv23.../Ov23... ids do NOT work here.)
-export const COPILOT_CLIENT_ID = "Iv1.b507a08c87ecfe98";
+// VS Code's classic OAuth-app client id. Classic OAuth apps issue non-expiring
+// `gho_` tokens via the device flow, unlike GitHub Apps (`Iv1...` / `Iv23...`),
+// whose `ghu_` tokens expire after ~8 hours and cannot be refreshed without a
+// client secret.
+export const COPILOT_CLIENT_ID = "01ab8ac9400c4e429b23";
 
 const DEVICE_CODE_URL = "https://github.com/login/device/code";
 const ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token";
