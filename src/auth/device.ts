@@ -11,6 +11,11 @@ import { CopilotAuthError, USER_AGENT } from "./index.js";
 // client secret.
 export const COPILOT_CLIENT_ID = "01ab8ac9400c4e429b23";
 
+// Previous GitHub App client id that `ai-bridge login` wrote to apps.json before
+// switching to COPILOT_CLIENT_ID. Removed on login so stale expiring `ghu_`
+// entries don't linger in apps.json.
+export const LEGACY_COPILOT_CLIENT_IDS = ["Iv1.b507a08c87ecfe98"] as const;
+
 const DEVICE_CODE_URL = "https://github.com/login/device/code";
 const ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token";
 const USER_URL = "https://api.github.com/user";
@@ -69,9 +74,11 @@ export async function requestDeviceCode(fetchImpl: typeof fetch): Promise<Device
 }
 
 // Poll the access-token endpoint until the user authorizes, the code expires,
-// or they deny. Honors slow_down by lengthening the interval. Elapsed time is
-// tracked by summing the sleeps we issue — no Date.now(), which keeps this
-// deterministic under an injected sleep in tests.
+// or they deny. Honors slow_down by lengthening the interval. Transient
+// network/5xx blips during polling are retried until expiresIn so a momentary
+// hiccup doesn't throw away a code the user is actively authorizing. Elapsed
+// time is tracked by summing the sleeps we issue — no Date.now(), which keeps
+// this deterministic under an injected sleep in tests.
 export async function pollForToken(
   fetchImpl: typeof fetch,
   sleep: Sleep,
@@ -83,15 +90,24 @@ export async function pollForToken(
     await sleep(interval);
     elapsed += interval;
 
-    const res = await fetchImpl(ACCESS_TOKEN_URL, {
-      method: "POST",
-      headers: { ...ghHeaders(), "Content-Type": "application/json" },
-      body: JSON.stringify({
-        client_id: COPILOT_CLIENT_ID,
-        device_code: code.deviceCode,
-        grant_type: GRANT_TYPE,
-      }),
-    });
+    let res: Response;
+    try {
+      res = await fetchImpl(ACCESS_TOKEN_URL, {
+        method: "POST",
+        headers: { ...ghHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({
+          client_id: COPILOT_CLIENT_ID,
+          device_code: code.deviceCode,
+          grant_type: GRANT_TYPE,
+        }),
+      });
+    } catch {
+      // Transient transport error (timeout, reset, DNS blip) — keep polling
+      // until the device code itself expires.
+      continue;
+    }
+    if (res.status >= 500) continue;
+
     const data = (await res.json().catch(() => ({}))) as {
       access_token?: string;
       error?: string;

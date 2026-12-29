@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { CopilotAuthError, findCopilotConfigDirs, readGitHubTokens, writeGitHubToken } from "./index.js";
-import { COPILOT_CLIENT_ID, type DeviceCode, pollForToken } from "./device.js";
+import { COPILOT_CLIENT_ID, LEGACY_COPILOT_CLIENT_IDS, type DeviceCode, pollForToken } from "./device.js";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -72,6 +72,21 @@ test("pollForToken throws on access_denied", async () => {
   await assert.rejects(pollForToken(fetchImpl, sleep, CODE), CopilotAuthError);
 });
 
+test("pollForToken retries across transient network and 5xx errors", async () => {
+  let calls = 0;
+  const { sleep } = fakeSleep();
+  const fetchImpl = (async () => {
+    calls++;
+    if (calls === 1) throw new TypeError("fetch failed");
+    if (calls === 2) return jsonResponse({ message: "Bad Gateway" }, 502);
+    return jsonResponse({ access_token: "gho_recovered" });
+  }) as unknown as typeof fetch;
+
+  const token = await pollForToken(fetchImpl, sleep, CODE);
+  assert.equal(token, "gho_recovered");
+  assert.equal(calls, 3);
+});
+
 test("pollForToken gives up once expiresIn elapses", async () => {
   const { sleep } = fakeSleep();
   // Always pending; expiresIn is just under two intervals so it bails fast.
@@ -93,16 +108,22 @@ test("writeGitHubToken round-trips and preserves existing keys", () => {
     assert.equal(findCopilotConfigDirs()[0], join(dir, "github-copilot"));
     // First write creates the github-copilot dir + apps.json.
     const path = writeGitHubToken("gho_first", "alice");
-    // Inject a foreign cred (the kind VS Code/gh writes) directly, then write
-    // again — it must survive.
+    // Inject a foreign cred (the kind VS Code/gh writes) AND a legacy
+    // ai-bridge cred — foreign must survive, legacy must be cleaned up.
     const seeded = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
     seeded["github.com:other"] = { oauth_token: "gho_other", user: "bob" };
+    for (const legacyId of LEGACY_COPILOT_CLIENT_IDS) {
+      seeded[`github.com:${legacyId}`] = { oauth_token: "ghu_expired", user: "alice" };
+    }
     writeFileSync(path, JSON.stringify(seeded, null, 2));
 
-    writeGitHubToken("gho_second", "alice"); // overwrites our key, keeps github.com:other
+    writeGitHubToken("gho_second", "alice"); // overwrites our key, keeps github.com:other, drops legacy
 
     const onDisk = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
     assert.ok(onDisk["github.com:other"], "foreign key preserved");
+    for (const legacyId of LEGACY_COPILOT_CLIENT_IDS) {
+      assert.equal(onDisk[`github.com:${legacyId}`], undefined, "legacy key removed");
+    }
     assert.ok(onDisk[`github.com:${COPILOT_CLIENT_ID}`], "our key present");
     assert.equal(
       (onDisk[`github.com:${COPILOT_CLIENT_ID}`] as { oauth_token: string }).oauth_token,

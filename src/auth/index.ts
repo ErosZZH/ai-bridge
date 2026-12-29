@@ -9,8 +9,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
 
+import { curlFetch } from "../copilot/curlFetch.js";
 import {
   COPILOT_CLIENT_ID,
+  LEGACY_COPILOT_CLIENT_IDS,
   fetchGitHubUser,
   pollForToken,
   realSleep,
@@ -157,9 +159,13 @@ function nowSeconds(): number {
 // Test seam: swap fetch + disk-read so the cache/refresh/401 logic is unit-testable.
 // deviceFetch + sleep are separate so the device-flow polling loop can be driven
 // without real network or wall-clock delays.
-let fetchImpl: typeof fetch = fetch;
+// Default to curlFetch rather than Node's built-in undici fetch: libcurl honors
+// HTTP(S)_PROXY / NO_PROXY out of the box (whereas Node's undici ignores proxy
+// env vars unless NODE_USE_ENV_PROXY=1 is passed), and avoids undici's 10s
+// connect timeout when GitHub is only reachable through the proxy.
+let fetchImpl: typeof fetch = curlFetch;
 let readTokens: () => GitHubToken[] = readGitHubTokens;
-let deviceFetchImpl: typeof fetch = fetch;
+let deviceFetchImpl: typeof fetch = curlFetch;
 let sleepImpl: Sleep = realSleep;
 export function __setAuthDeps(deps: {
   fetch?: typeof fetch;
@@ -296,6 +302,12 @@ export function writeGitHubToken(oauthToken: string, user: string): string {
     } catch {
       // malformed existing file — overwrite rather than fail the login
     }
+  }
+
+  // Drop any legacy keys that older versions of `ai-bridge login` wrote so
+  // expiring ghu_ tokens don't linger alongside the new gho_ entry.
+  for (const legacyId of LEGACY_COPILOT_CLIENT_IDS) {
+    delete obj[`github.com:${legacyId}`];
   }
 
   obj[`github.com:${COPILOT_CLIENT_ID}`] = {
